@@ -1,2 +1,5 @@
 /.obsidian
 /.gitignore.txt
+/docs/build
+/_backup
+__pycache__/
