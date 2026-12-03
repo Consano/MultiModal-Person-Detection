@@ -2,7 +2,7 @@
 """Re-enable the int8 kernels the person-detection model needs inside the Edge Impulse library.
 
 Edge Impulse generates src/tflite-model/trained_model_ops_define.h with one
-"#define EI_TFLITE_DISABLE_<OP>_<IN|OUT>_<TYPE> 1" line per kernel/data type that ITS model does
+"#define EI_TFLITE_DISABLE_<OP>_<IN|OUT>_<TYPE> 1" line per kernel/data type that its own model does
 not use, and those code paths are compiled out. The MultiModal sketch runs the camera person model
 on the same TensorFlow Lite Micro copy, and that model needs int8 Conv2D, DepthwiseConv2D,
 AveragePool2D and Softmax. This script comments out exactly those lines. Nothing else in the
@@ -19,13 +19,16 @@ import re
 import sys
 
 LIB_NAME = "MultiModal-Person-Detection_inferencing"
+# Kernels and data types the person model needs. A new camera model with other operations
+# needs them added here as well as in PersonModel.h.
 OPS = ("CONV_2D", "DEPTHWISE_CONV_2D", "AVERAGE_POOL_2D", "SOFTMAX")
 TYPES = ("I8", "U8")
-MARK = "// [person-model patch] "
+MARK = "// [person-model patch] "              # prefix added to each disabled line, removed by --undo
 LINE = re.compile(r"^#define EI_TFLITE_DISABLE_(%s)_(IN|OUT)_(%s)\s+1\s*$" % ("|".join(OPS), "|".join(TYPES)))
 
 
 def default_library():
+    """Default Arduino libraries folder. Pass the path instead if Documents is redirected (e.g., OneDrive)."""
     return os.path.join(os.path.expanduser("~"), "Documents", "Arduino", "libraries", LIB_NAME)
 
 
@@ -40,6 +43,7 @@ def main():
     # The file contains non-ASCII bytes (license header); read/write as UTF-8 and keep any odd bytes as-is.
     with open(path, "r", newline="", encoding="utf-8", errors="surrogateescape") as f:
         lines = f.read().split("\n")
+    # Comment out (or, with --undo, restore) only the matching lines. Line endings are kept.
     changed = 0
     for i, line in enumerate(lines):
         bare = line.rstrip("\r")

@@ -4,6 +4,10 @@
 // frame as 8-bit grayscale in grayBuf. Capture uses DMA, which grabs the next frame while the
 // current one is processed. If DMA times out twice in a row, capture switches to CPU polling
 // with a slower sensor clock.
+//
+// The sensor is configured over SCCB (an I2C-compatible bus, Wire1 on the Portenta). Its
+// registers are split into two banks: register 0xFF selects bank 0 (DSP) or bank 1 (sensor),
+// so every write sequence below starts by selecting the bank it needs.
 #ifndef CAMERA_H
 #define CAMERA_H
 
@@ -23,9 +27,11 @@
 #define RAW_WORDS (RAW_BYTES / 4)
 #define GRAY_BYTES (IMG_W * IMG_H)
 
-#define OV2640_ADDR 0x30
+#define OV2640_ADDR 0x30                   // 7-bit SCCB address of the OV2640
 #define POLLING_CLKRC 0x07                 // slowest sensor clock, for the polling fallback
 
+// Both buffers are aligned to 32 bytes, the cache line size of the M7, so the cache
+// invalidation in waitDMA() only touches lines that belong to rawBuf.
 uint8_t rawBuf[RAW_BYTES] __attribute__((aligned(32)));    // DMA target (YUV422)
 uint8_t grayBuf[GRAY_BYTES] __attribute__((aligned(32)));  // Y channel of the last frame
 
@@ -33,10 +39,11 @@ static DCMI_HandleTypeDef hdcmi;
 static DMA_HandleTypeDef hdmaDcmi;
 static bool dmaOk = false;                // false = capture by polling
 static bool armed = false;                // a DMA transfer is running
-static unsigned long dmaStartMs = 0;
-static uint8_t dmaTimeoutsInRow = 0;
+static unsigned long dmaStartMs = 0;      // millis() when the current transfer was started
+static uint8_t dmaTimeoutsInRow = 0;      // DMA failures since the last good frame
 
 // ---------------------------------------------------------------- sensor registers (SCCB over Wire1)
+// Writes one register in the currently selected bank.
 static void camWriteReg(uint8_t reg, uint8_t val) {
   Wire1.beginTransmission(OV2640_ADDR);
   Wire1.write(reg);
@@ -44,6 +51,7 @@ static void camWriteReg(uint8_t reg, uint8_t val) {
   Wire1.endTransmission();
 }
 
+// Reads one register in the currently selected bank. Returns 0xFF if the sensor does not answer.
 static uint8_t camReadReg(uint8_t reg) {
   Wire1.beginTransmission(OV2640_ADDR);
   Wire1.write(reg);
@@ -59,6 +67,8 @@ static void camSetClock(uint8_t v) {
 }
 
 // ---------------------------------------------------------------- DCMI + DMA
+// DCMI is the STM32 parallel camera interface. It samples the 8 data lines on every pixel
+// clock and uses HREF / VSYNC to find the start of each line and frame.
 static void initDCMI() {
   __HAL_RCC_DCMI_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
@@ -97,6 +107,8 @@ static void initDCMI() {
   DCMI->CR |= DCMI_CR_PCKPOL;
 }
 
+// DMA2 stream 1 moves the words from the DCMI data register into rawBuf without the CPU.
+// One transfer is exactly one frame (RAW_WORDS words), after which the stream stops itself.
 static void initDMA() {
   __HAL_RCC_DMA2_CLK_ENABLE();
   hdmaDcmi.Instance = DMA2_Stream1;
@@ -121,7 +133,7 @@ static bool armDMA() {
   DCMI->ICR = 0x1F;
   DMA_Stream_TypeDef *s = (DMA_Stream_TypeDef *)hdmaDcmi.Instance;
   s->CR &= ~DMA_SxCR_EN;
-  uint32_t guard = 1000000;
+  uint32_t guard = 1000000;                      // the stream must be fully stopped before it is reloaded
   while ((s->CR & DMA_SxCR_EN) && guard--) {}
   if (s->CR & DMA_SxCR_EN) { armed = false; return false; }
   DMA2->LIFCR = 0x0F40;                          // clear all stream 1 flags (FE, DME, TE, HT, TC)
@@ -136,6 +148,7 @@ static bool armDMA() {
   return true;
 }
 
+// Stops the DCMI and the DMA stream, used when a frame never arrives.
 static void abortDMA() {
   DCMI->CR &= ~(DCMI_CR_CAPTURE | DCMI_CR_ENABLE);
   DMA_Stream_TypeDef *s = (DMA_Stream_TypeDef *)hdmaDcmi.Instance;
@@ -152,11 +165,14 @@ static bool waitDMA() {
   }
   armed = false;
   if (s->NDTR != 0) return false;                // EN also clears on a DMA error
-  SCB_InvalidateDCache_by_Addr((uint32_t *)rawBuf, RAW_BYTES);   // drop stale cache lines
+  // The DMA writes to RAM behind the data cache, so the cached copy of rawBuf is discarded
+  // before the CPU reads the new frame.
+  SCB_InvalidateDCache_by_Addr((uint32_t *)rawBuf, RAW_BYTES);
   return true;
 }
 
-// CPU polling capture into rawBuf. Only works with slow pixel clocks.
+// CPU polling capture into rawBuf. Only works with slow pixel clocks, as the CPU has to empty
+// the DCMI FIFO before it overflows. Returns false for an incomplete frame.
 static bool capturePolling() {
   uint32_t *dest = (uint32_t *)rawBuf;
   uint32_t n = 0, idleSpins = 0;
@@ -180,6 +196,7 @@ static bool capturePolling() {
 }
 
 // Keep the Y bytes of the YUYV frame: rawBuf -> grayBuf.
+// Each 32-bit word holds two pixels (Y0 U Y1 V), so every word produces two gray bytes.
 static void convertToGray() {
   const uint32_t *src = (const uint32_t *)rawBuf;
   uint16_t *dst = (uint16_t *)grayBuf;
@@ -197,7 +214,9 @@ bool camBegin() {
 
   camWriteReg(0xFF, 0x01);                       // sensor bank, software reset
   camWriteReg(0x12, 0x80);
-  delay(200);
+  delay(200);                                    // the sensor needs time to come out of reset
+
+  // Resolution, windowing and image settings from the ST driver tables (OV2640Tables.h).
 
 #if STREAM_320X240
   const uint8_t (*table)[2] = OV2640_QVGA_TABLE;
@@ -215,7 +234,7 @@ bool camBegin() {
   camWriteReg(0xDA, 0x00);                       // uncompressed YUV422 (table ends in RGB565)
   camWriteReg(0xD3, CAM_DVP_DIV);                // pixel clock divider (bank 0)
   camSetClock(CAM_CLKRC);
-  delay(200);
+  delay(200);                                    // let the new clock settle before the ID read
 
   camWriteReg(0xFF, 0x01);
   bool found = (camReadReg(0x0A) == 0x26);       // product ID high byte
@@ -225,7 +244,8 @@ bool camBegin() {
   return found;
 }
 
-// Called on every DMA failure: two in a row switch capture to polling for good.
+// Called on every DMA failure: two in a row switch capture to polling for good. The sensor
+// clock is slowed down at the same time, as polling cannot keep up with the DMA clock.
 static void dmaFailed() {
   if (++dmaTimeoutsInRow >= 2) {
     dmaOk = false;
@@ -234,6 +254,10 @@ static void dmaFailed() {
 }
 
 // Capture one frame into grayBuf. Returns false if no frame was captured this time.
+//
+// With DMA, the transfer for the next frame is started as soon as the current one has been
+// converted. The sensor then fills rawBuf while the main loop runs the models, so the next
+// call usually only waits for the remainder of that frame.
 bool camCapture() {
   if (dmaOk) {
     if (!armed && !armDMA()) { dmaFailed(); return false; }

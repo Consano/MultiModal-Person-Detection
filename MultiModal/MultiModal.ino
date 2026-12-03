@@ -32,6 +32,8 @@
 // Fusion thresholds and weights are in Fusion.h.
 // =========================================================================================
 
+// The Edge Impulse header has to come first, as PersonModel.h checks its kernel settings and
+// AudioModel.h uses its model parameters.
 #include <MultiModal-Person-Detection_inferencing.h>
 
 #include "Camera.h"
@@ -42,22 +44,26 @@
 #endif
 #include "PCDebug.h"
 
+// Last reported decision, used to act only when the result changes.
 bool personPresent = false;
 
+// Updates the LED and, when the PC debug stream is off, prints a line on every change.
 void showDetection(const FusionResult &fusion) {
   if (fusion.detected == personPresent) return;
   personPresent = fusion.detected;
-  digitalWrite(DETECT_LED, personPresent ? LOW : HIGH);
+  digitalWrite(DETECT_LED, personPresent ? LOW : HIGH);    // the Portenta LEDs are active low
   if (Serial && !pcDebugActive()) {
     Serial.println(personPresent ? "Person detected" : "No person");
   }
 }
 
 void setup() {
-  Serial.begin(921600);
+  Serial.begin(921600);                                    // USB serial, the baud rate is not used
   pinMode(DETECT_LED, OUTPUT);
-  digitalWrite(DETECT_LED, HIGH);
+  digitalWrite(DETECT_LED, HIGH);                          // LED off
 
+  // Each part reports whether it started. A part that failed stays off and the rest of the
+  // system keeps running (the fusion leaves out a model with no result).
   bool camOk = camBegin();
   bool personOk = personModelBegin();
 #if ENABLE_AUDIO
@@ -69,20 +75,27 @@ void setup() {
 }
 
 void loop() {
-  pcDebugPoll();
+  pcDebugPoll();                // checks for the 'd' / 'x' debug commands
 #if ENABLE_AUDIO
   audioService();               // classifies the newest 1 s of audio every AUDIO_HOP_MS
 #endif
 
+  // Stage timings are measured in microseconds and reported in the PC debug log.
+  // No new frame this time (DMA timeout or a dropped frame): try again on the next loop.
+  uint32_t captureStart = micros();
   if (!camCapture()) return;
+  uint32_t captureUs = micros() - captureStart;
 
+  // Confidences are 0..1, or -1 when that model has no result.
   float visionConf = personModelRun(grayBuf);
 #if ENABLE_AUDIO
   float audioConf = audioConfidence();
 #else
   float audioConf = -1.0f;
 #endif
+  uint32_t fusionStart = micros();
   FusionResult fusion = fuseDetections(visionConf, audioConf);
+  uint32_t fusionUs = micros() - fusionStart;
   showDetection(fusion);
-  pcDebugFrame(visionConf, audioConf, fusion);
+  pcDebugFrame(visionConf, audioConf, fusion, captureUs, fusionUs);
 }

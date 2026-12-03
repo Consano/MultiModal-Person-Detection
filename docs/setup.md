@@ -7,7 +7,8 @@ How to get from a fresh clone to a running board.
 - Arduino IDE (or arduino-cli) with the **Arduino Mbed OS Portenta Boards** core
 - Library: **Arduino_AdvancedAnalog** (I2S microphone capture)
 - The Edge Impulse audio library, `MultiModal-Person-Detection_inferencing` (included in this repo)
-- Python 3 with `pyserial`, `opencv-python` and `numpy` for the PC viewer scripts
+- Python 3 with `pyserial`, `opencv-python` and `numpy` for the PC viewer scripts, plus
+  `pandas` and `matplotlib` for `tools/analyze_logs.py`
 
 <!-- TODO: exact versions that are known to work (board core, AdvancedAnalog, Python packages). -->
 
@@ -50,4 +51,5 @@ python MultiModal/StreamFusion.py
 ```
 
 Set `SERIAL_PORT` at the top of the script to your board's COM port.
-Keys in the video window: `q` quit, `d` toggle detection, `s` save snapshot.
+Keys in the video window: `q` quit, `s` save snapshot. The labelling keys for accuracy tests
+are described in @ref page_testing.
