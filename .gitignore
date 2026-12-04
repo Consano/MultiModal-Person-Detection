@@ -2,3 +2,6 @@
 /.gitignore.txt
 /_archive
 __pycache__/
+/tools/results
+/MultiModal/logs
+/docs

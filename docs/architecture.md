@@ -28,9 +28,9 @@ library), which is why the library has to be patched (see @ref page_setup).
 | `MultiModal/AudioModel.h` | Microphone capture thread + Edge Impulse audio classifier |
 | `MultiModal/Fusion.h` | Fusion rules and tuning thresholds (board-independent, testable on a PC) |
 | `MultiModal/StreamFusion.py` | PC viewer for the fused system |
+| `MicTest/` | Microphone-only test sketch and recorder (earlier stage) |
 | `tools/analyze_logs.py` | Scores labelled logs and makes the result figures (see @ref page_testing) |
 | `tools/patch_ei_library.py` | Re-enables the int8 kernels the person model needs |
-| `MicTest/` | Microphone-only test sketch and recorder (earlier stage) |
 
 ## Serial protocol
 

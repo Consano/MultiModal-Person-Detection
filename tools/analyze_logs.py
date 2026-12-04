@@ -16,11 +16,10 @@ Usage:
 Outputs (in --out):
     summary.md               the numbers for the poster, in one place
     metrics_overall.csv      accuracy / precision / recall / F1 / false alarms per configuration
-    metrics_by_scenario.csv  the same, per scenario
     latency.csv              time from a person appearing to the first detection
     timing.csv               per-stage timing on the board (Table 1)
     memory.csv               memory figures reported by the board (Table 1)
-    fig3_accuracy.png        accuracy per scenario and configuration
+    fig3_accuracy.png        accuracy, precision and recall per configuration
     fig4_trace.png           confidences over time for one trial, with thresholds
     fig_roc.png              ROC curves for camera, microphone and fused scores
 
@@ -77,7 +76,7 @@ def load(files):
     """Read the logs into one table. V and A are the confidences as 0..1 (NaN = no result)."""
     frames = []
     for f in files:
-        df = pd.read_csv(f, dtype={"label": str, "scenario": str})
+        df = pd.read_csv(f, dtype={"label": str})
         if "label" not in df.columns:
             print(f"skipped (no label column, recorded before labelling was added): {f}")
             continue
@@ -87,7 +86,6 @@ def load(files):
         sys.exit("None of the logs have labels.")
     df = pd.concat(frames, ignore_index=True)
     df["label"] = df["label"].fillna("")
-    df["scenario"] = df["scenario"].fillna("unnamed").replace("", "unnamed")
     df["V"] = df["camera"] / 100.0          # NaN when the model had no result
     df["A"] = df["audio"] / 100.0
     df["t"] = df["time_ms"] / 1000.0
@@ -131,8 +129,8 @@ def add_decisions(df, t):
 
 
 def segment(df, guard):
-    """Number each stretch of constant label/scenario/trial; drop unlabelled rows and the guard time."""
-    key = df["file"] + "|" + df["label"] + "|" + df["scenario"] + "|" + df["trial"].astype(str)
+    """Number each stretch of constant label/trial; drop unlabelled rows and the guard time."""
+    key = df["file"] + "|" + df["label"] + "|" + df["trial"].astype(str)
     df["seg"] = (key != key.shift()).cumsum()
     df["seg_start"] = df.groupby("seg")["t"].transform("min")
     df = df[df["label"].isin(["person", "none"])]
@@ -143,7 +141,7 @@ def windows(df, width):
     """Group the rows of each stretch into windows of `width` seconds and decide each by majority."""
     df["win"] = ((df["t"] - df["seg_start"]) // width).astype(int)
     g = df.groupby(["seg", "win"])
-    w = g.agg(file=("file", "first"), scenario=("scenario", "first"), trial=("trial", "first"),
+    w = g.agg(file=("file", "first"), trial=("trial", "first"),
               label=("label", "first"), frames=("frame", "size"),
               V=("V", "mean"), A=("A", "mean"), S=("S", "mean"),
               **{f"p_{c}": (f"pred_{c}", "mean") for c in CONFIGS}).reset_index()
@@ -171,13 +169,8 @@ def scores(w, c, width):
 
 
 def metrics(w, width):
-    """Metrics for each configuration, overall and per scenario."""
-    overall = pd.DataFrame([scores(w, c, width) for c in CONFIGS])
-    rows = []
-    for scen, ws in w.groupby("scenario", sort=False):
-        for c in CONFIGS:
-            rows.append({"scenario": scen, **scores(ws, c, width)})
-    return overall, pd.DataFrame(rows)
+    """Metrics for each configuration."""
+    return pd.DataFrame([scores(w, c, width) for c in CONFIGS])
 
 
 def latency(df):
@@ -185,7 +178,7 @@ def latency(df):
     rows = []
     for seg, g in df[df["label"] == "person"].groupby("seg"):
         start = g["seg_start"].iloc[0]
-        row = {"file": g["file"].iloc[0], "scenario": g["scenario"].iloc[0], "trial": g["trial"].iloc[0]}
+        row = {"file": g["file"].iloc[0], "trial": g["trial"].iloc[0]}
         for c in CONFIGS:
             hits = g.loc[g[f"pred_{c}"], "t"]
             row[c] = hits.iloc[0] - start if len(hits) else float("nan")
@@ -237,26 +230,23 @@ def style(ax):
     ax.set_axisbelow(True)
 
 
-def fig_accuracy(overall, by_scen, path):
-    """Grouped bar chart of accuracy per scenario (and overall) for the three configurations."""
+def fig_accuracy(overall, path):
+    """Grouped bar chart of accuracy, precision and recall for the three configurations."""
     import matplotlib.pyplot as plt
-    scen = list(by_scen["scenario"].unique()) + ["All"]
-    acc = {c: [by_scen[(by_scen["scenario"] == s) & (by_scen["config"] == NAMES[c])]["accuracy"].iloc[0]
-               for s in scen[:-1]] + [overall[overall["config"] == NAMES[c]]["accuracy"].iloc[0]]
-           for c in CONFIGS}
-    x = np.arange(len(scen))
+    measures = [("accuracy", "Accuracy"), ("precision", "Precision"), ("recall", "Recall")]
+    x = np.arange(len(measures))
     bw = 0.26
-    fig, ax = plt.subplots(figsize=(max(7, 1.3 * len(scen)), 4.2), dpi=300)
+    fig, ax = plt.subplots(figsize=(6.5, 4.2), dpi=300)
     for i, c in enumerate(CONFIGS):
-        vals = np.array(acc[c]) * 100
-        bars = ax.bar(x + (i - 1) * bw, vals, bw * 0.92, color=COLORS[c], label=NAMES[c])
+        row = overall[overall["config"] == NAMES[c]].iloc[0]
+        vals = np.array([row[m] for m, _ in measures], dtype=float) * 100
+        bars = ax.bar(x + (i - 1) * bw, np.nan_to_num(vals), bw * 0.92, color=COLORS[c], label=NAMES[c])
         for b, v in zip(bars, vals):
-            if not np.isnan(v):
-                ax.text(b.get_x() + b.get_width() / 2, v + 1.2, f"{v:.0f}", ha="center", va="bottom",
-                        fontsize=7.5, color=INK)
-    ax.set_xticks(x, [s.replace("_", " ") for s in scen], rotation=20, ha="right")
+            ax.text(b.get_x() + b.get_width() / 2, (0 if np.isnan(v) else v) + 1.2,
+                    "-" if np.isnan(v) else f"{v:.0f}", ha="center", va="bottom", fontsize=8, color=INK)
+    ax.set_xticks(x, [name for _, name in measures])
     ax.set_ylim(0, 108)
-    ax.set_ylabel("Accuracy (%)")
+    ax.set_ylabel("Percent of 1 s windows")
     style(ax)
     ax.legend(frameon=False, ncol=3, loc="upper left", bbox_to_anchor=(0, 1.12), fontsize=9, labelcolor=INK)
     fig.tight_layout()
@@ -307,8 +297,7 @@ def fig_trace(g, t, path):
     ax.set_ylabel("Confidence")
     style(ax)
     ax.legend(frameon=False, fontsize=8, ncol=2, loc="upper left", bbox_to_anchor=(0, 1.22), labelcolor=INK)
-    scen = g["scenario"].iloc[0].replace("_", " ")
-    ax.set_title(f"{scen}, trial {g['trial'].iloc[0]}", fontsize=9, color=MUTED, loc="right")
+    ax.set_title(f"trial {g['trial'].iloc[0]}", fontsize=9, color=MUTED, loc="right")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
@@ -350,7 +339,7 @@ def pct(x):
     return "-" if pd.isna(x) else f"{x * 100:.1f}%"
 
 
-def write_summary(path, files, t, mismatch, overall, by_scen, lat, tim, mem, aucs, width, guard):
+def write_summary(path, files, t, mismatch, overall, lat, tim, mem, aucs, width, guard):
     """Write summary.md with every result in one place."""
     acc = {r["config"]: r["accuracy"] for _, r in overall.iterrows()}
     L = ["# MultiModal accuracy results", "",
@@ -363,8 +352,7 @@ def write_summary(path, files, t, mismatch, overall, by_scen, lat, tim, mem, auc
     L += ["## Poster sentence", "",
           f"Fused accuracy of {pct(acc['Fused'])} compared to {pct(acc['Camera only'])} camera-only "
           f"and {pct(acc['Microphone only'])} audio-only (Fig 3).", "",
-          "## Overall", "", md(overall), "",
-          "## By scenario", "", md(by_scen), ""]
+          "## Results", "", md(overall), ""]
     if aucs:
         L += ["## ROC area under curve", ""] + [f"- {NAMES[c]}: {a:.3f}" for c, a in aucs.items()] + [""]
     if not lat.empty:
@@ -397,28 +385,27 @@ def main():
     if scored.empty:
         sys.exit("No labelled rows (press p / n while recording).")
     w = windows(scored, args.window)
-    overall, by_scen = metrics(w, args.window)
+    overall = metrics(w, args.window)
     lat = latency(scored)
     tim = timing(df)
     mem = load_memory(files)
 
     os.makedirs(args.out, exist_ok=True)
     overall.to_csv(os.path.join(args.out, "metrics_overall.csv"), index=False)
-    by_scen.to_csv(os.path.join(args.out, "metrics_by_scenario.csv"), index=False)
     lat.to_csv(os.path.join(args.out, "latency.csv"), index=False)
     tim.to_csv(os.path.join(args.out, "timing.csv"), index=False)
     mem.to_csv(os.path.join(args.out, "memory.csv"), index=False)
 
     aucs = {}
     try:
-        fig_accuracy(overall, by_scen, os.path.join(args.out, "fig3_accuracy.png"))
+        fig_accuracy(overall, os.path.join(args.out, "fig3_accuracy.png"))
         fig_trace(pick_trace(df, args.trace), t, os.path.join(args.out, "fig4_trace.png"))
         if w["truth"].any() and (~w["truth"]).any():
             aucs = fig_roc(w, os.path.join(args.out, "fig_roc.png"))
     except ImportError:
         print("matplotlib not installed: figures skipped")
 
-    write_summary(os.path.join(args.out, "summary.md"), files, t, mismatch, overall, by_scen,
+    write_summary(os.path.join(args.out, "summary.md"), files, t, mismatch, overall,
                   lat, tim, mem, aucs, args.window, args.guard)
     print(overall[["config", "windows", "accuracy", "precision", "recall", "false_alarms_per_min"]]
           .to_string(index=False))

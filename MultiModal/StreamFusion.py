@@ -5,14 +5,19 @@ one-line live summary. If the sketch was built with PC_DEBUG_VIDEO 1, the camera
 shown in a window as well (needs opencv-python and numpy).
 
 Ground-truth labelling for accuracy tests: press these keys while the script runs (in the
-console window, or in the video window if video is on). Each CSV row is saved with the label,
-scenario and trial that are active when it arrives; analyze_logs.py then scores the logs.
+console window, or in the video window if video is on). Each CSV row is saved with the label
+and trial that are active when it arrives; analyze_logs.py then scores the logs.
 
     p   a person is present          n   no person present
     u   unlabelled (left out of the accuracy results, e.g. while setting up)
-    t   start the next trial         1-9 choose the scenario (see SCENARIOS below)
+    t   start the next trial
 
 Stop with Ctrl+C, or 'q' in the video window ('s' there saves a snapshot).
+
+Audio recording: with --audio the board also streams the raw microphone audio (after
+AUDIO_GAIN, the same samples the model sees). It is saved as <log>.wav (16 kHz, 16-bit mono),
+with <log>_audio.csv giving the label and trial for each block of samples, so the recording can
+be cut into labelled clips (e.g., for Edge Impulse) or replayed through the model.
 
 Requirements:  pip install pyserial              (always)
                pip install opencv-python numpy   (only for the video window)
@@ -24,6 +29,7 @@ import argparse
 import os
 import sys
 import time
+import wave
 
 import serial
 
@@ -33,25 +39,15 @@ BAUD_RATE = 921600                                    # USB serial: any value wo
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")   # CSV logs and snapshots
 DISPLAY_SCALE = 3                                     # video window size multiplier
 
-# Test scenarios, chosen with the number keys. Edit freely; the name is what goes in the log.
-SCENARIOS = [
-    "walk_in_view",          # 1  person walks through the camera view, normal light
-    "walk_in_view_dark",     # 2  same, in a dim or dark room
-    "walk_out_of_view",      # 3  person walks just outside the camera view (audio only)
-    "stand_in_view",         # 4  person stands still in view (camera only, no footsteps)
-    "empty_quiet",           # 5  nobody there, quiet room
-    "empty_noise",           # 6  nobody there, TV / talking / doors / music
-]
-
 # Label written to the log for each key. "" (unlabelled) rows are left out by analyze_logs.py.
 LABEL_KEYS = {"p": "person", "n": "none", "u": ""}
 
 
 class Labels:
-    """The ground truth applied to incoming rows: label, scenario and trial number."""
+    """The ground truth applied to incoming rows: label and trial number."""
 
-    def __init__(self, label="", scenario=""):
-        self.label, self.scenario, self.trial = label, scenario, 1
+    def __init__(self, label=""):
+        self.label, self.trial = label, 1
 
     def key(self, ch):
         """Handle one key press. Returns True if it changed something."""
@@ -59,16 +55,13 @@ class Labels:
             self.label = LABEL_KEYS[ch]
         elif ch == "t":
             self.trial += 1
-        elif ch.isdigit() and 1 <= int(ch) <= len(SCENARIOS):
-            self.scenario = SCENARIOS[int(ch) - 1]
         else:
             return False
-        print(f"\n>> label: {self.label or 'unlabelled'}   scenario: {self.scenario or '-'}"
-              f"   trial: {self.trial}")
+        print(f"\n>> label: {self.label or 'unlabelled'}   trial: {self.trial}")
         return True
 
     def fields(self):
-        return [self.label, self.scenario, str(self.trial)]
+        return [self.label, str(self.trial)]
 
 
 def console_keys():
@@ -149,9 +142,10 @@ def main():
     parser.add_argument("--port", default=SERIAL_PORT)
     parser.add_argument("--label", choices=["person", "none"], default="",
                         help="label to start with (default: unlabelled)")
-    parser.add_argument("--scenario", default="", help="scenario name to start with")
+    parser.add_argument("--audio", action="store_true",
+                        help="also record the raw microphone audio to a .wav file")
     args = parser.parse_args()
-    labels = Labels(args.label, args.scenario)
+    labels = Labels(args.label)
 
     try:
         # The short timeout lets the loop check for label keys at least five times a second.
@@ -164,14 +158,18 @@ def main():
     time.sleep(0.3)
     ser.reset_input_buffer()
     ser.write(b"d")
+    if args.audio:
+        time.sleep(0.2)
+        ser.write(b"a")
 
     log = open_log()
     status = open(os.path.splitext(log.name)[0] + "_status.txt", "w")   # board status + memory
     print("Logging to", log.name)
-    print("Keys: p person, n no person, u unlabelled, t next trial, "
-          + ", ".join(f"{i + 1} {name}" for i, name in enumerate(SCENARIOS)))
+    print("Keys: p person, n no person, u unlabelled, t next trial")
     columns, row, video = None, None, None             # CSV column names, latest row, video window
     rows = persons = 0
+    wav = audio_map = None                            # opened on the first audio block
+    audio_next, audio_samples, audio_gaps = None, 0, 0
     try:
         while True:
             # Apply the label keys pressed since the last line, so the next row carries them.
@@ -190,7 +188,7 @@ def main():
             elif line.startswith("frame,"):                   # CSV header
                 columns = line.split(",")
                 if log.tell() == 0:
-                    log.write(line + ",label,scenario,trial\n")
+                    log.write(line + ",label,trial\n")
             elif line.startswith("IMG,"):                     # a frame follows
                 _, w, h, n = line.split(",")
                 data = read_exact(ser, int(n))
@@ -199,6 +197,26 @@ def main():
                         video = VideoWindow()
                     if not video.show(int(w), int(h), data, row):
                         break
+            elif line.startswith("AUD,"):                     # raw audio samples follow
+                _, first, count = line.split(",")
+                first, count = int(first), int(count)
+                data = read_exact(ser, count * 2)
+                if len(data) != count * 2:
+                    continue
+                if wav is None:
+                    base = os.path.splitext(log.name)[0]
+                    wav = wave.open(base + ".wav", "wb")
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    audio_map = open(base + "_audio.csv", "w")
+                    audio_map.write("wav_sample,count,board_sample,label,trial\n")
+                if audio_next is not None and first != audio_next:
+                    audio_gaps += 1                           # the PC fell behind; samples skipped
+                audio_map.write(f"{audio_samples},{count},{first},{labels.label},{labels.trial}\n")
+                wav.writeframesraw(data)
+                audio_samples += count
+                audio_next = first + count
             elif columns and line[0].isdigit():               # CSV row
                 values = line.split(",")
                 if len(values) != len(columns):
@@ -218,10 +236,16 @@ def main():
         ser.close()
         log.close()
         status.close()
+        if wav is not None:
+            wav.close()
+            audio_map.close()
         if video is not None:
             video.close()
     # The board keeps detecting after 'x' and goes back to printing only the result changes.
     print(f"\n{rows} rows logged ({persons} with a person) to {log.name}")
+    if wav is not None:
+        print(f"{audio_samples / 16000:.1f} s of audio saved to {os.path.splitext(log.name)[0]}.wav"
+              + (f" ({audio_gaps} gaps where audio was dropped)" if audio_gaps else ""))
 
 
 if __name__ == "__main__":

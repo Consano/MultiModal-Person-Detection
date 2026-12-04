@@ -61,21 +61,21 @@ ei_dsp_config_mfe_t ei_dsp_config_953437_7 = {
     1, // int length of axes
     ei_dsp_config_953437_7_named_axes, // named axes
     ei_dsp_config_953437_7_named_axes_size, // size of the named axes array
-    1.0f, // float frame_length
-    0.5f, // float frame_stride
+    0.032f, // float frame_length
+    0.016f, // float frame_stride
     41, // int num_filters
     512, // int fft_length
     80, // int low_frequency
     0, // int high_frequency
     101, // int win_size
-    -100 // int noise_floor_db
+    -60 // int noise_floor_db
 };
 
 const uint8_t ei_dsp_blocks_953437_1_size = 1;
 ei_model_dsp_t ei_dsp_blocks_953437_1[ei_dsp_blocks_953437_1_size] = {
     { // DSP block 7
         7,
-        41, // output size
+        2501, // output size
         &extract_mfe_features, // DSP function pointer
         (void*)&ei_dsp_config_953437_7, // pointer to config struct
         ei_dsp_config_953437_7_axes, // array of offsets into the input stream, one for each axis
@@ -101,7 +101,7 @@ ei_learning_block_config_tflite_graph_t ei_learning_block_config_953437_6 = {
     .block_id = 6,
     .output_tensors_indices = ei_output_tensors_indices_953437_6,
     .output_tensors_size = ei_output_tensors_size_953437_6,
-    .quantized = 0,
+    .quantized = 1,
     .compiled = 1,
     .graph_config = (void*)&ei_config_graph_953437_6,
     .dequantize_output = 0,
@@ -121,42 +121,24 @@ const ei_learning_block_t ei_learning_blocks_953437_1[ei_learning_blocks_953437_
     },
 };
 
-ei_performance_calibration_config_t ei_postprocessing_config_8 = {
-    1, /* integer version number */
-    true, /* has configured performance calibration */
-    488, /* average duration window ms */
-    0.7742289554941371, /* detection threshold */
-    282,  /* suppression ms */
-    0x2, /* suppression flags */
-};
-
-ei_fill_result_classification_f32_config_t ei_fill_result_classification_f32_config_953437_6 = {
+ei_fill_result_classification_i8_config_t ei_fill_result_classification_i8_config_953437_6 = {
+    .zero_point = -128,
+    .scale = 0.00390625,
     .add_softmax = false
 };
 
-const size_t ei_postprocessing_blocks_953437_1_size = 2;
+const size_t ei_postprocessing_blocks_953437_1_size = 1;
 const ei_postprocessing_block_t ei_postprocessing_blocks_953437_1[ei_postprocessing_blocks_953437_1_size] = {
     {
         .block_id = 6,
         .type = EI_CLASSIFIER_MODE_CLASSIFICATION,
         .init_fn = NULL,
         .deinit_fn = NULL,
-        .postprocess_fn = &process_classification_f32,
+        .postprocess_fn = &process_classification_i8,
         .display_fn = NULL,
-        .config = (void*)&ei_fill_result_classification_f32_config_953437_6,
+        .config = (void*)&ei_fill_result_classification_i8_config_953437_6,
         .input_block_id = 6
     },
-    {
-        .block_id = 8,
-        .type = EI_CLASSIFIER_MODE_OTHER,
-        .init_fn = &init_perfcal,
-        .deinit_fn = &deinit_perfcal,
-        .postprocess_fn = &process_perfcal,
-        .display_fn = &display_perfcal,
-        .config = (void*)&ei_postprocessing_config_8,
-        .input_block_id = 6
-    },
-
 };
 
 const uint8_t freeform_outputs_953437_1_size = 0;
@@ -169,9 +151,9 @@ const ei_impulse_t impulse_953437_1 = {
     .project_name = "MultiModal-Person-Detection",
     .impulse_id = 1,
     .impulse_name = "Impulse #1",
-    .deploy_version = 3,
+    .deploy_version = 4,
 
-    .nn_input_frame_size = 41,
+    .nn_input_frame_size = 2501,
     .raw_sample_count = 16000,
     .raw_samples_per_frame = 1,
     .dsp_input_frame_size = 16000 * 1,

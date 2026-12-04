@@ -21,7 +21,9 @@
 // ---- Audio ----
 #define ENABLE_AUDIO 1                  // 1 = run the footstep model on the microphone
 #define AUDIO_TARGET_LABEL "Footsteps"  // the Edge Impulse class that means a person is there
-#define AUDIO_GAIN 50                   // digital gain on the raw samples (saturating)
+#define AUDIO_GAIN 12                   // digital gain on the raw samples (saturating). Chosen by replaying
+                                        // a recording through the model: 11-12 separates walking from a
+                                        // quiet room; 15+ makes the room's own hiss read as footsteps
 #define AUDIO_HOP_MS 500                // classify the latest 1 s of audio this often
 #define AUDIO_STALE_MS 2000             // ignore an audio result older than this
 

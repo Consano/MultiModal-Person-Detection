@@ -2,24 +2,31 @@
 //
 // Commands (single characters over USB serial):
 //   d   start debug output
-//   x   stop debug output
+//   x   stop debug output (also stops the audio stream)
+//   a   also stream the raw microphone audio, for recordings (needs ENABLE_AUDIO 1)
 //
 // While debug output is on, the board sends:
 //   # ...                      status lines (camera / models found, video on or off)
 //   frame,time_ms,fps,...      a CSV header once, then one CSV row per frame
 //   IMG,<w>,<h>,<bytes>        only with PC_DEBUG_VIDEO 1: followed by the raw grayscale frame
+//   AUD,<first>,<count>        only after 'a': followed by <count> 16-bit samples (little-endian)
+//                              of microphone audio, after AUDIO_GAIN. <first> is the running
+//                              sample number of the first one, so gaps (dropped audio) show up.
 //
 // CSV columns: frame number, board time (ms), frames per second, camera and microphone
 // confidence (0-100, empty when that model has no result), fused confidence (0-100),
 // fusion rule, the result (1 = person), then timing in microseconds: camera capture, person
-// model, fusion, and the audio model's DSP and neural network stages (the audio columns are
-// only filled on frames where a new audio classification ran).
+// model, fusion, and the audio model's DSP and neural network stages, then the RMS and peak
+// level of the audio window the model saw (after AUDIO_GAIN, 0-32767). The audio columns are
+// only filled on frames where a new audio classification ran.
 //
 // The "# mem" status lines give the memory figures for the resource table.
 #ifndef PC_DEBUG_H
 #define PC_DEBUG_H
 
 static bool debugOn = false;
+static bool debugAudioStream = false;
+static uint32_t debugAudioSent = 0;            // audioTotal up to which samples have been sent
 static uint32_t debugFrame = 0;
 static uint32_t debugFps10 = 0;                // frames per second x 10, smoothed (integer maths,
                                                // as printf on the board may not support floats)
@@ -57,6 +64,8 @@ static void printMemory() {
   printMem("audio arena", (unsigned long)EI_CLASSIFIER_TFLITE_LARGEST_ARENA_SIZE);
   printMem("audio ring buffer", (unsigned long)sizeof(audioRing));
   printMem("audio thread stack", (unsigned long)sizeof(audioThreadStack));
+  Serial.print("# audio gain: ");
+  Serial.println(AUDIO_GAIN);
 #endif
 #if defined(MBED_HEAP_STATS_ENABLED) && MBED_HEAP_STATS_ENABLED
   mbed_stats_heap_t heap;
@@ -74,7 +83,7 @@ static void printStatus() {
   Serial.println(line);
   printMemory();
   Serial.println("frame,time_ms,fps,camera,audio,fused,rule,person,"
-                 "capture_us,person_us,fusion_us,audio_dsp_us,audio_nn_us");
+                 "capture_us,person_us,fusion_us,audio_dsp_us,audio_nn_us,audio_rms,audio_peak");
 }
 
 // Check for d / x commands. Call every loop().
@@ -82,9 +91,16 @@ void pcDebugPoll() {
   while (Serial.available()) {
     char cmd = Serial.read();
     if (cmd == 'd' && !debugOn) { debugOn = true; printStatus(); }
-    else if (cmd == 'x') debugOn = false;
+    else if (cmd == 'x') { debugOn = false; debugAudioStream = false; }
+#if ENABLE_AUDIO
+    else if (cmd == 'a' && debugOn && !debugAudioStream) {
+      debugAudioStream = true;
+      debugAudioSent = audioTotal;             // start from now, not from old buffered audio
+      Serial.println("# audio stream: on, 16-bit mono");
+    }
+#endif
   }
-  if (debugOn && !Serial) debugOn = false;     // PC closed the port
+  if (debugOn && !Serial) { debugOn = false; debugAudioStream = false; }   // PC closed the port
 }
 
 // Writes "nn" (0-100) into buf, or nothing when there is no result (conf < 0).
@@ -106,22 +122,24 @@ void pcDebugFrame(float visionConf, float audioConf, const FusionResult &fusion,
   debugLastFrameMs = now;
   if (!debugOn) return;                        // the frame rate above is tracked even when off
 
-  char cam[8], aud[8], dsp[12] = "", nn[12] = "", row[160];
+  char cam[8], aud[8], dsp[12] = "", nn[12] = "", rms[8] = "", pk[8] = "", row[176];
   pctField(cam, sizeof(cam), visionConf);
   pctField(aud, sizeof(aud), audioConf);
 #if ENABLE_AUDIO
-  // The audio model runs every AUDIO_HOP_MS, not every frame, so its timing is only written on
-  // the first row after each classification.
-  uint32_t dspUs, nnUs;
-  if (audioTakeTiming(dspUs, nnUs)) {
+  // The audio model runs every AUDIO_HOP_MS, not every frame, so its timing and level are only
+  // written on the first row after each classification.
+  uint32_t dspUs, nnUs, rmsV, peakV;
+  if (audioTakeStats(dspUs, nnUs, rmsV, peakV)) {
     snprintf(dsp, sizeof(dsp), "%lu", (unsigned long)dspUs);
     snprintf(nn, sizeof(nn), "%lu", (unsigned long)nnUs);
+    snprintf(rms, sizeof(rms), "%lu", (unsigned long)rmsV);
+    snprintf(pk, sizeof(pk), "%lu", (unsigned long)peakV);
   }
 #endif
-  snprintf(row, sizeof(row), "%lu,%lu,%lu.%lu,%s,%s,%d,%s,%d,%lu,%lu,%lu,%s,%s",
+  snprintf(row, sizeof(row), "%lu,%lu,%lu.%lu,%s,%s,%d,%s,%d,%lu,%lu,%lu,%s,%s,%s,%s",
            (unsigned long)debugFrame, now, (unsigned long)(debugFps10 / 10), (unsigned long)(debugFps10 % 10),
            cam, aud, (int)(fusion.score * 100.0f + 0.5f), kRuleNames[fusion.rule], fusion.detected ? 1 : 0,
-           (unsigned long)captureUs, (unsigned long)personInvokeUs, (unsigned long)fusionUs, dsp, nn);
+           (unsigned long)captureUs, (unsigned long)personInvokeUs, (unsigned long)fusionUs, dsp, nn, rms, pk);
   Serial.println(row);
 
 #if PC_DEBUG_VIDEO
@@ -131,6 +149,32 @@ void pcDebugFrame(float visionConf, float audioConf, const FusionResult &fusion,
   snprintf(img, sizeof(img), "IMG,%d,%d,%d", IMG_W, IMG_H, GRAY_BYTES);
   Serial.println(img);
   Serial.write(grayBuf, GRAY_BYTES);
+#endif
+
+#if ENABLE_AUDIO
+  // New microphone samples since the last frame, straight from the ring buffer the model reads.
+  // If the PC has fallen more than a ring buffer behind, the oldest samples are skipped; the
+  // jump in <first> shows where.
+  if (debugAudioStream) {
+    uint32_t total = audioTotal;
+    uint32_t pending = total - debugAudioSent;
+    if (pending > AUDIO_RING_SAMPLES - 1024u) {
+      debugAudioSent = total - (AUDIO_RING_SAMPLES - 1024u);
+      pending = total - debugAudioSent;
+    }
+    if (pending > 0) {
+      char hdr[40];
+      snprintf(hdr, sizeof(hdr), "AUD,%lu,%lu", (unsigned long)debugAudioSent, (unsigned long)pending);
+      Serial.println(hdr);
+      // The ring wraps, so the block goes out in up to two pieces.
+      uint32_t start = debugAudioSent & AUDIO_RING_MASK;
+      uint32_t first = pending;
+      if (start + first > AUDIO_RING_SAMPLES) first = AUDIO_RING_SAMPLES - start;
+      Serial.write((const uint8_t *)&audioRing[start], first * sizeof(int16_t));
+      if (pending > first) Serial.write((const uint8_t *)&audioRing[0], (pending - first) * sizeof(int16_t));
+      debugAudioSent = total;
+    }
+  }
 #endif
 }
 

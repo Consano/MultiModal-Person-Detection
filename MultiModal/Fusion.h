@@ -16,7 +16,7 @@
 // To take one sensor's solo rule out of the decision, set its SOLO value above 1.0.
 // To take the combined rule out, set FUSION_COMBINED_MIN above 1.0.
 #define FUSION_VISION_SOLO    0.70f   // camera score that is enough on its own
-#define FUSION_AUDIO_SOLO     0.85f   // footstep score that is enough on its own
+#define FUSION_AUDIO_SOLO     0.60f   // footstep score that is enough on its own
 #define FUSION_VISION_WEIGHT  0.60f   // how much the camera counts in the combined score
 #define FUSION_AUDIO_WEIGHT   0.40f   // how much the microphone counts in the combined score
 #define FUSION_COMBINED_MIN   0.50f   // combined score needed when neither is confident alone

@@ -28,7 +28,7 @@
 #error "AUDIO_RING_SAMPLES must be larger than the model window (EI_CLASSIFIER_RAW_SAMPLE_COUNT)"
 #endif
 
-// Breakout board pins: (WS, CK, SDI, SDO, MCK) - same wiring as MicTest/Mic_test.ino
+// Breakout board pins: (WS, CK, SDI, SDO, MCK)
 static AdvancedI2S audioI2S(PB_9, PD_3, PI_2, NC, NC);
 // Fixed stack, so starting the thread cannot fail for lack of heap.
 static unsigned char audioThreadStack[4096] __attribute__((aligned(8)));
@@ -47,10 +47,12 @@ static unsigned long audioResultAt = 0;              // millis() of that result
 static uint32_t audioLastTotal = 0, audioWindowStart = 0;
 static uint32_t audioDspUs = 0, audioNnUs = 0;       // timing of the last classification
 static bool audioTimingNew = false;                  // set on each classification, cleared by PC debug
+static uint32_t audioRms = 0, audioPeak = 0;         // level of the last classified window (after gain)
 
 // Thread: copy the left channel (INMP441 L/R pin tied to GND) into the ring buffer.
 // Each sample is amplified by AUDIO_GAIN and clipped to the 16-bit range, as the raw INMP441
-// signal is very quiet (MicTest/Mic_test.ino uses the same gain).
+// signal is very quiet. The gain cannot go much higher, as the audio model reads steady hiss
+// around 200-1000 as footsteps, so the quiet-room noise floor has to stay below that.
 static void audioCaptureTask() {
   for (;;) {
     while (audioI2S.available()) {
@@ -109,6 +111,18 @@ void audioService() {
   audioLastTotal = total;
   audioWindowStart = total - EI_CLASSIFIER_RAW_SAMPLE_COUNT;              // newest full window
 
+  // Level of the window the model is about to see, for tuning AUDIO_GAIN from the PC log.
+  float sumSq = 0.0f;
+  uint32_t peak = 0;
+  for (uint32_t i = 0; i < EI_CLASSIFIER_RAW_SAMPLE_COUNT; i++) {
+    int32_t v = audioRing[(audioWindowStart + i) & AUDIO_RING_MASK];
+    sumSq += (float)v * (float)v;
+    uint32_t mag = (uint32_t)(v < 0 ? -v : v);
+    if (mag > peak) peak = mag;
+  }
+  audioRms = (uint32_t)sqrtf(sumSq / EI_CLASSIFIER_RAW_SAMPLE_COUNT);
+  audioPeak = peak;
+
   signal_t signal;
   signal.total_length = EI_CLASSIFIER_RAW_SAMPLE_COUNT;
   signal.get_data = &audioGetData;
@@ -128,13 +142,15 @@ void audioService() {
   audioHasResult = true;
 }
 
-// Timing of the newest classification, if there has been one since the last call.
-// Returns false when nothing new has run (the PC log then leaves the audio timing columns empty).
-bool audioTakeTiming(uint32_t &dspUs, uint32_t &nnUs) {
+// Timing and input level of the newest classification, if there has been one since the last call.
+// Returns false when nothing new has run (the PC log then leaves the audio columns empty).
+bool audioTakeStats(uint32_t &dspUs, uint32_t &nnUs, uint32_t &rms, uint32_t &peak) {
   if (!audioTimingNew) return false;
   audioTimingNew = false;
   dspUs = audioDspUs;
   nnUs = audioNnUs;
+  rms = audioRms;
+  peak = audioPeak;
   return true;
 }
 
