@@ -2,7 +2,13 @@
 
 This project aims to improve the accuracy of person detection on a low-power embedded device by combining two sensors. An Arduino Portenta H7 Lite runs a camera-based person classifier and a microphone-based footstep classifier at the same time, and fuses their confidences into a single person / no-person decision on the board. The primary reason for this is that each sensor can fail in different conditions: the camera cannot see in the dark or around obstructions, and the microphone cannot detect a person who is standing still. Combining both aims to reduce the missed detections of a single-sensor system.
 
-The board runs on its own and reports the result on the onboard LED. A PC can optionally connect over USB to log every frame as a CSV file, view the camera stream, and record labelled test sessions. These logs are then scored to compare the camera, the microphone, and the fused system (see [Accuracy Testing](#accuracy-testing)).
+The board runs on its own and reports the result on the onboard LED. A PC can optionally connect over USB to log every frame as a CSV file, view the camera stream, and record labelled test sessions. These logs are then scored to compare the camera, the microphone, and the fused system.
+
+## Poster
+<img width="1397" height="1045" alt="image" src="https://github.com/user-attachments/assets/6327b1fa-647a-4cb6-9c98-84fa5ad1b3f1" />
+
+[Download the full-resolution PDF](MultiModal_Person_Detection_Poster-1.pdf)
+
 
 ## Function
 
